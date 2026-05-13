@@ -44,6 +44,28 @@ class MessageModel {
     );
   }
 
+  static async updateContent(
+    messageId: string,
+    content: unknown,
+  ): Promise<Message> {
+    const [updatedMessage] = await db
+      .update(schema.messagesTable)
+      .set({
+        content,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.messagesTable.id, messageId))
+      .returning();
+
+    if (!updatedMessage) {
+      throw new Error(`Message not found: ${messageId}`);
+    }
+
+    await MessageModel.touchConversation(updatedMessage.conversationId);
+
+    return updatedMessage;
+  }
+
   static async findByConversation(conversationId: string): Promise<Message[]> {
     const messages = await db
       .select()

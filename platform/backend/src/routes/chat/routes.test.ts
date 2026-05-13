@@ -468,6 +468,80 @@ describe("getMessagesNotYetPersisted", () => {
   });
 });
 
+describe("prepareContentForExistingMessage", () => {
+  it("preserves the stored content id and strips persistence metadata", () => {
+    const createdAt = new Date("2026-05-14T00:00:00.000Z");
+    const content = __test.prepareContentForExistingMessage({
+      existingMessage: {
+        id: "11111111-1111-1111-1111-111111111111",
+        createdAt,
+        content: {
+          id: "assistant-temp-id",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-example",
+              toolCallId: "tool-1",
+              state: "approval-requested",
+            },
+          ],
+        },
+      },
+      uiMessage: {
+        id: "11111111-1111-1111-1111-111111111111",
+        role: "assistant",
+        metadata: { createdAt: createdAt.toISOString() },
+        parts: [
+          {
+            type: "tool-example",
+            toolCallId: "tool-1",
+            state: "output-available",
+            output: "Approved",
+          },
+        ],
+      },
+    });
+
+    expect(content).toEqual({
+      id: "assistant-temp-id",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-example",
+          toolCallId: "tool-1",
+          state: "output-available",
+          output: "Approved",
+        },
+      ],
+    });
+  });
+
+  it("does not create content churn for reloaded unchanged messages", () => {
+    const createdAt = new Date("2026-05-14T00:00:00.000Z");
+    const existingContent = {
+      id: "assistant-temp-id",
+      role: "assistant" as const,
+      parts: [{ type: "text", text: "Done" }],
+    };
+
+    const content = __test.prepareContentForExistingMessage({
+      existingMessage: {
+        id: "11111111-1111-1111-1111-111111111111",
+        createdAt,
+        content: existingContent,
+      },
+      uiMessage: {
+        id: "11111111-1111-1111-1111-111111111111",
+        role: "assistant",
+        metadata: { createdAt: createdAt.toISOString() },
+        parts: [{ type: "text", text: "Done" }],
+      },
+    });
+
+    expect(content).toEqual(existingContent);
+  });
+});
+
 describe("extractFirstMessages", () => {
   it("extracts first user message from parts", () => {
     const messages = [

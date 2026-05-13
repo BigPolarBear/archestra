@@ -1980,6 +1980,14 @@ async function persistNewMessages(
     const existingMessages =
       await MessageModel.findByConversation(conversationId);
     const uiMessages = messages as ChatMessage[];
+
+    await updatePersistedAssistantMessages({
+      conversationId,
+      existingMessages,
+      uiMessages,
+      context,
+    });
+
     const newMessages = getMessagesNotYetPersisted({
       existingMessages,
       uiMessages,
@@ -2108,6 +2116,140 @@ function getMessagesNotYetPersisted(params: {
     return !existingIds.has(message.id);
   });
 }
+
+async function updatePersistedAssistantMessages(params: {
+  conversationId: string;
+  existingMessages: ExistingPersistedMessage[];
+  uiMessages: ChatMessage[];
+  context: string;
+}): Promise<number> {
+  const existingByMessageId = new Map<string, ExistingPersistedMessage>();
+  const existingByContentId = new Map<string, ExistingPersistedMessage>();
+
+  for (const message of params.existingMessages) {
+    existingByMessageId.set(message.id, message);
+
+    const contentId = getContentId(message.content);
+    if (contentId) {
+      existingByContentId.set(contentId, message);
+    }
+  }
+
+  const updates: Array<Promise<unknown>> = [];
+
+  for (const uiMessage of params.uiMessages) {
+    if (uiMessage.role !== "assistant" || typeof uiMessage.id !== "string") {
+      continue;
+    }
+
+    const existingMessage =
+      existingByMessageId.get(uiMessage.id) ??
+      existingByContentId.get(uiMessage.id);
+
+    if (!existingMessage) {
+      continue;
+    }
+
+    const contentToStore = prepareContentForExistingMessage({
+      existingMessage,
+      uiMessage,
+    });
+
+    if (jsonEqual(existingMessage.content, contentToStore)) {
+      continue;
+    }
+
+    updates.push(
+      MessageModel.updateContent(existingMessage.id, contentToStore),
+    );
+  }
+
+  await Promise.all(updates);
+
+  if (updates.length > 0) {
+    logger.info(
+      {
+        conversationId: params.conversationId,
+        context: params.context,
+        updatedCount: updates.length,
+      },
+      "[Chat] Updated persisted assistant message content",
+    );
+  }
+
+  return updates.length;
+}
+
+function prepareContentForExistingMessage(params: {
+  existingMessage: ExistingPersistedMessage;
+  uiMessage: ChatMessageWithPersistenceMetadata;
+}): ChatMessage {
+  const [normalizedMessage] = normalizeChatMessages([params.uiMessage]);
+  const content = cloneJson(
+    (normalizedMessage ??
+      params.uiMessage) as ChatMessageWithPersistenceMetadata,
+  );
+  const existingContentId = getContentId(params.existingMessage.content);
+
+  if (content.id === params.existingMessage.id && existingContentId) {
+    content.id = existingContentId;
+  }
+
+  stripPersistenceMetadata(content, params.existingMessage.createdAt);
+
+  return content;
+}
+
+function stripPersistenceMetadata(
+  message: ChatMessageWithPersistenceMetadata,
+  persistedCreatedAt: Date,
+) {
+  const metadata =
+    typeof message.metadata === "object" && message.metadata !== null
+      ? (message.metadata as Record<string, unknown>)
+      : null;
+
+  if (!metadata || metadata.createdAt !== persistedCreatedAt.toISOString()) {
+    return;
+  }
+
+  delete metadata.createdAt;
+
+  if (Object.keys(metadata).length === 0) {
+    delete message.metadata;
+  }
+}
+
+function getContentId(content: unknown): string | null {
+  if (
+    typeof content === "object" &&
+    content !== null &&
+    "id" in content &&
+    typeof content.id === "string"
+  ) {
+    return content.id;
+  }
+
+  return null;
+}
+
+function jsonEqual(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+type ExistingPersistedMessage = {
+  id: string;
+  content: unknown;
+  createdAt: Date;
+};
+
+type ChatMessageWithPersistenceMetadata = ChatMessage & {
+  metadata?: Record<string, unknown>;
+};
 
 function prepareMessagesForProvider(params: {
   messages: ChatMessage[];
@@ -2539,6 +2681,7 @@ async function validateChatApiKeyAccess(
 
 export const __test = {
   getMessagesNotYetPersisted,
+  prepareContentForExistingMessage,
   prepareMessagesForProvider,
 };
 
